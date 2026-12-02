@@ -238,7 +238,8 @@ export const api = {
     list: () => req('GET', '/backups'),
     create: () => req('POST', '/backups', {}),
     restore: (name) => req('POST', `/backups/${name}/restore`, { confirm: name }),
-    remove: name => req('DELETE', `/backups/${name}`)
+    remove: name => req('DELETE', `/backups/${name}`),
+    importer: formData => req('POST', '/backups/import', formData, true)
   },
   audit: {
     list: params => req('GET', `/audit${qs(params)}`),
