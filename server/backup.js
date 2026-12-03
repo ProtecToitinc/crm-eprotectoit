@@ -13,7 +13,7 @@ const remoteBackup = require('./remote-backup');
 
 const dataDir = path.dirname(db.dbPath);
 const backupsDir = process.env.BACKUPS_DIR || path.join(dataDir, 'backups');
-const NAME_RE = /^(auto|manuel|avant-restauration)-\d{4}-\d{2}-\d{2}_\d{4}$/;
+const NAME_RE = /^(auto|manuel|avant-restauration|importe)-\d{4}-\d{2}-\d{2}_\d{4}$/;
 const KEEP = { dailyDays: 14, weeks: 8, months: 12, manual: 10, preRestore: 5, minimum: 3 };
 let uploadDirs = [];
 let busy = false, restoring = false;
@@ -103,6 +103,7 @@ function prune() {
   for (const b of autos) if (!keep.has(b.name)) remove.push(b.name);
   all.filter(b => b.kind === 'manuel').slice(KEEP.manual).forEach(b => remove.push(b.name));
   all.filter(b => b.kind === 'avant-restauration').slice(KEEP.preRestore).forEach(b => remove.push(b.name));
+  all.filter(b => b.kind === 'importe').slice(KEEP.preRestore).forEach(b => remove.push(b.name));
   for (const n of remove) fs.rmSync(path.join(backupsDir, n), { recursive: true, force: true });
   return remove;
 }
@@ -132,6 +133,7 @@ async function restore(name, actor = 'inconnu') {
 
 function register(app, { auth, uploadsDirs }) {
   uploadDirs = uploadsDirs.filter(Boolean);
+  require('./backup-complete').register(app, { auth, backup: { backupsDir, NAME_RE, inspect } });
   app.get('/api/backups', auth, async (req, res) => res.json({
     backups: list(), lastOk: await getSetting('backup_last_ok'), lastError: await getSetting('backup_last_error'),
     remoteConfigured: remoteBackup.configured(), remoteLastOk: await getSetting('backup_remote_last_ok'), remoteLastError: await getSetting('backup_remote_last_error'),
@@ -155,7 +157,7 @@ function register(app, { auth, uploadsDirs }) {
     res.status(r.status || 200).json(r);
   });
   app.delete('/api/backups/:name', auth, async (req, res) => {
-    if (!/^manuel-/.test(req.params.name) || !NAME_RE.test(req.params.name)) return res.status(400).json({ message: 'Seules les sauvegardes manuelles peuvent être supprimées' });
+    if (!/^(manuel|importe)-/.test(req.params.name) || !NAME_RE.test(req.params.name)) return res.status(400).json({ message: 'Seules les sauvegardes manuelles ou importées peuvent être supprimées' });
     fs.rmSync(path.join(backupsDir, req.params.name), { recursive: true, force: true });
     res.json({ ok: true });
   });

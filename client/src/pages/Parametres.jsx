@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { DatabaseBackup, Download, RotateCcw, Undo2, LogOut } from 'lucide-react';
+import { DatabaseBackup, Download, RotateCcw, Undo2, LogOut, Package, Upload } from 'lucide-react';
 import { api } from '../api';
 import { cardStyle, btnGhost, btnAccent, btnDanger } from '../components/ui';
 import { useLoad, ErrorNote, Loading, Pill } from '../components/bits';
@@ -7,7 +7,7 @@ import { parseDb } from '../lib/dates';
 import { useUI } from '../context/UIContext';
 
 const when = s => { const d = parseDb(s) || new Date(s); return isNaN(d) ? '—' : d.toLocaleString('fr-CA', { dateStyle: 'medium', timeStyle: 'short' }); };
-const KIND = { auto: 'Automatique', manuel: 'Manuelle', 'avant-restauration': 'Avant restauration' };
+const KIND = { auto: 'Automatique', manuel: 'Manuelle', 'avant-restauration': 'Avant restauration', importe: 'Importée' };
 const Section = ({ title, children }) => <section style={{ ...cardStyle, padding: 18, marginBottom: 18 }}><h2 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 800 }}>{title}</h2>{children}</section>;
 
 export default function Parametres() {
@@ -19,11 +19,22 @@ export default function Parametres() {
   const [err, setErr] = useState('');
   const run = async (fn, ok) => { setBusy(true); setErr(''); try { const r = await fn(); if (ok) showToast(ok); return r; } catch (e) { setErr(e.message); } finally { setBusy(false); } };
 
-  const download = async name => {
-    const res = await fetch(`/api/backups/${name}/download`, { headers: { Authorization: `Bearer ${localStorage.getItem('crm_token')}` } });
-    if (!res.ok) { setErr('Téléchargement impossible'); return; }
-    const url = URL.createObjectURL(await res.blob());
-    const a = document.createElement('a'); a.href = url; a.download = `crm-eprotectoit-${name}.db`; a.click(); URL.revokeObjectURL(url);
+  const download = async (name, complet = false) => {
+    setBusy(true); setErr('');
+    try {
+      const res = await fetch(`/api/backups/${name}/${complet ? 'complet' : 'download'}`, { headers: { Authorization: `Bearer ${localStorage.getItem('crm_token')}` } });
+      if (!res.ok) { setErr('Téléchargement impossible'); return; }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a'); a.href = url; a.download = complet ? `crm-sauvegarde-complete-${name}.zip` : `crm-eprotectoit-${name}.db`; a.click(); URL.revokeObjectURL(url);
+      if (complet) showToast('Sauvegarde complète téléchargée (données + code)');
+    } finally { setBusy(false); }
+  };
+  const importer = async e => {
+    const file = e.target.files?.[0]; e.target.value = '';
+    if (!file) return;
+    const fd = new FormData(); fd.append('fichier', file);
+    const r = await run(() => api.backups.importer(fd), 'Sauvegarde importée : clique « Restaurer » pour l’appliquer');
+    if (r) { backups.reload(); audit.reload(); }
   };
   const restore = async b => {
     if (!window.confirm(`Restaurer la sauvegarde du ${when(b.at)} ?\n\nL’état actuel sera d’abord sauvegardé automatiquement (« avant restauration »). Les données saisies depuis cette sauvegarde seront remplacées.`)) return;
@@ -44,6 +55,7 @@ export default function Parametres() {
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14, alignItems: 'center' }}>
           <button style={btnAccent} disabled={busy} onClick={async () => { await run(() => api.backups.create(), 'Sauvegarde créée'); backups.reload(); }}><DatabaseBackup size={16} /> Sauvegarder maintenant</button>
+          <label style={{ ...btnGhost, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1 }}><Upload size={15} /> Importer une sauvegarde<input type="file" accept=".zip,.db" hidden disabled={busy} onChange={importer} /></label>
           <span style={{ fontSize: 12.5, color: 'var(--fg-muted)' }}>Dernière réussie : {backups.data?.lastOk ? when(backups.data.lastOk) : 'aucune'}</span>
         </div>
         {backups.loading && <Loading />}
@@ -54,12 +66,14 @@ export default function Parametres() {
                 <strong>{when(b.at)}</strong> <Pill hue={b.kind === 'auto' ? '#6b8cae' : '#c8924a'}>{KIND[b.kind] || b.kind}</Pill>
                 <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{b.counts ? `${b.counts.clients} clients · ${b.counts.opportunites} opportunités · ${b.counts.quotes} soumissions · ` : ''}{b.uploads ?? 0} document(s) · {b.size ? `${Math.round(b.size / 1024)} Ko` : ''}</div>
               </div>
-              <button style={btnGhost} onClick={() => download(b.name)}><Download size={15} /> Télécharger</button>
+              <button style={btnGhost} disabled={busy} onClick={() => download(b.name, true)} title="Base de données + documents + code du CRM (front end et back end) en un seul fichier .zip"><Package size={15} /> Tout télécharger (.zip)</button>
+              <button style={btnGhost} disabled={busy} onClick={() => download(b.name)} title="Base de données seulement"><Download size={15} /> Base seule</button>
               <button style={btnGhost} disabled={busy} onClick={() => restore(b)}><RotateCcw size={15} /> Restaurer</button>
-              {b.kind === 'manuel' && <button style={btnDanger} onClick={async () => { if (window.confirm('Supprimer cette sauvegarde?')) { await run(() => api.backups.remove(b.name)); backups.reload(); } }}>Supprimer</button>}
+              {['manuel', 'importe'].includes(b.kind) && <button style={btnDanger} onClick={async () => { if (window.confirm('Supprimer cette sauvegarde?')) { await run(() => api.backups.remove(b.name)); backups.reload(); } }}>Supprimer</button>}
             </div>
           ))}
         </div>
+        <p style={{ fontSize: 12, color: 'var(--fg-muted)', margin: '12px 0 6px' }}>« Tout télécharger » donne un seul fichier .zip avec la base, les documents et le code complet (front end + back end), sans aucun mot de passe. Pour le remettre : « Importer une sauvegarde », puis « Restaurer ». Garde ce fichier en lieu sûr : il contient les données de tes clients.</p>
         <p style={{ fontSize: 12, color: 'var(--fg-faint)', marginBottom: 0 }}>Les sauvegardes locales sont conservées sur le volume CRM. {backups.data?.remoteConfigured ? 'Une copie distincte est aussi envoyée vers le stockage privé Railway; vérifie sa dernière date ci-dessus.' : 'Configure une copie externe pour se protéger contre une perte du volume.'}</p>
       </Section>
 

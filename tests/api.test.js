@@ -162,3 +162,38 @@ test('deux utilisateurs : le nom de la personne s’inscrit sur le client et dan
   const log = (await srv.call('GET', `/api/audit?entity=clients&entity_id=${c.data.id}`, { token: mathys })).data;
   assert.ok(log.some(l => l.actor === 'Ramy Farah' && l.action === 'création'));
 });
+
+test('sauvegarde complète : un .zip avec données + code (sans secrets), puis import et restauration', async () => {
+  const JSZip = require('../server/node_modules/jszip');
+  await srv.call('POST', '/api/clients', { token, body: { prenom: 'Zip', nom: 'Complet' } });
+  const b = await srv.call('POST', '/api/backups', { token });
+  assert.equal((await fetch(`${srv.base}/api/backups/${b.data.name}/complet`)).status, 401, 'réservé au CRM');
+  const res = await fetch(`${srv.base}/api/backups/${b.data.name}/complet`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(res.status, 200);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const zip = await JSZip.loadAsync(buf);
+  const names = Object.keys(zip.files);
+  assert.ok(names.includes('data/crm.db'));
+  assert.ok(names.includes('manifest.json') && names.includes('LISEZMOI.txt'));
+  assert.ok(names.includes('code/server/server.js'), 'back end inclus');
+  assert.ok(names.some(n => n.startsWith('code/client/src/')), 'front end inclus');
+  assert.ok(!names.some(n => /node_modules|\.env|crm-secret|\.db-|code\/.*\.db$/.test(n)), 'aucun secret, base ni dépendance dans le code');
+  // import du même zip
+  const fd = new FormData();
+  fd.append('fichier', new Blob([buf], { type: 'application/zip' }), 'sauvegarde.zip');
+  assert.equal((await fetch(`${srv.base}/api/backups/import`, { method: 'POST', body: fd })).status, 401);
+  const imp = await fetch(`${srv.base}/api/backups/import`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: fd });
+  assert.equal(imp.status, 201);
+  const meta = await imp.json();
+  assert.match(meta.name, /^importe-/);
+  assert.ok(meta.counts.clients >= 1);
+  const list = await srv.call('GET', '/api/backups', { token });
+  assert.ok(list.data.backups.some(x => x.name === meta.name && x.kind === 'importe'));
+  // un faux fichier est refusé
+  const bad = new FormData(); bad.append('fichier', new Blob(['pas une sauvegarde']), 'x.zip');
+  assert.equal((await fetch(`${srv.base}/api/backups/import`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: bad })).status, 400);
+  // restauration de la sauvegarde importée
+  const r = await srv.call('POST', `/api/backups/${meta.name}/restore`, { token, body: { confirm: meta.name } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal((await srv.call('GET', '/api/clients', { token })).status, 200, 'session conservée');
+});
