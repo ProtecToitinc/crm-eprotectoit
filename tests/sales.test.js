@@ -231,3 +231,21 @@ test('rappel par texto : refusé proprement si Twilio n’est pas configuré', a
   assert.match(r.data.texto, /dégager l’entrée/);
   assert.equal((await api('POST', `/api/chantiers/${ch.data.id}/rappel/texto`)).status, 400);
 });
+
+test('photos : réduites et converties en WebP ; limite de requêtes sur les routes publiques', async () => {
+  const sharp = require('../server/node_modules/sharp');
+  const big = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: '#7a6a55' } }).jpeg({ quality: 95 }).toBuffer();
+  const c = await api('POST', '/api/clients', { nom: 'Photo', prenom: 'Lourde' });
+  const ch = await api('POST', '/api/chantiers', { client_id: c.data.id, titre: 'Toit' });
+  const form = new FormData(); form.append('type', 'avant'); form.append('file', new Blob([big], { type: 'image/jpeg' }), 'IMG_0001.JPG');
+  const up = await fetch(`${srv.base}/api/chantiers/${ch.data.id}/photos`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: form });
+  assert.equal(up.status, 201);
+  const { chemin } = await up.json();
+  assert.match(chemin, /\.webp$/);
+  const img = await fetch(`${srv.base}/api/uploads/${chemin}`, { headers: { authorization: `Bearer ${token}` } });
+  const meta = await sharp(Buffer.from(await img.arrayBuffer())).metadata();
+  assert.ok(meta.width <= 2400 && meta.format === 'webp', 'photo réduite');
+  let last = 0;
+  for (let i = 0; i < 125; i++) last = (await srv.call('POST', '/api/auth/verify', { body: {}, ip: '10.77.7.7' })).status;
+  assert.equal(last, 429, 'trop de requêtes bloquées');
+});

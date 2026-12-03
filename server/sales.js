@@ -9,6 +9,22 @@ const db = require('./database');
 const { localParts, getSetting, setSetting, getSecret, addHistory } = require('./lib');
 const meteo = require('./meteo');
 
+// Photos de chantier (bibliothèque sharp) : redressées, réduites à 2400 px, converties en WebP et sans données GPS.
+// Une photo de cellulaire passe d'environ 4 Mo à environ 400 Ko. Si la conversion échoue, l'original est gardé.
+async function compressPhoto(file) {
+  try {
+    const sharp = require('sharp');
+    const out = path.join(path.dirname(file), path.parse(file).name + '.webp');
+    await sharp(file).rotate().resize({ width: 2400, height: 2400, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toFile(out + '.tmp');
+    fs.renameSync(out + '.tmp', out);
+    if (out !== file) fs.rmSync(file, { force: true });
+    return path.basename(out);
+  } catch (e) {
+    console.error('[photos] compression impossible, original conservé :', e.message);
+    return path.basename(file);
+  }
+}
+
 const CHANTIER_STATUTS = ['contrat_signe', 'planifie', 'en_cours', 'termine', 'paye'];
 const PHOTO_TYPES = ['avant', 'apres', 'inspection', 'autre'];
 const DAY = 86400000;
@@ -418,8 +434,9 @@ function register(app, { auth, upload, uploadsDir }) {
     if (!req.file) return res.status(400).json({ message: 'Photo manquante' });
     if (!/^image\//.test(req.file.mimetype)) { fs.rmSync(req.file.path, { force: true }); return res.status(400).json({ message: 'Seules les images sont acceptées' }); }
     const type = PHOTO_TYPES.includes(req.body?.type) ? req.body.type : 'autre';
-    const r = await db.run('INSERT INTO chantier_photos (chantier_id,type,chemin,legende) VALUES (?,?,?,?)', [ch.id, type, path.basename(req.file.filename), String(req.body?.legende || '').slice(0, 300) || null]);
-    res.status(201).json({ id: r.lastID, chemin: path.basename(req.file.filename) });
+    const chemin = await compressPhoto(req.file.path);
+    const r = await db.run('INSERT INTO chantier_photos (chantier_id,type,chemin,legende) VALUES (?,?,?,?)', [ch.id, type, chemin, String(req.body?.legende || '').slice(0, 300) || null]);
+    res.status(201).json({ id: r.lastID, chemin });
   });
   app.delete('/api/chantiers/:id/photos/:photoId', auth, async (req, res) => {
     const p = await db.get('SELECT * FROM chantier_photos WHERE id=? AND chantier_id=?', [req.params.photoId, req.params.id]);
