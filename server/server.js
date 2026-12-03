@@ -39,6 +39,11 @@ for (const method of ['get', 'post', 'put', 'delete']) {
 // Même origine seulement, sauf si CORS_ORIGIN liste explicitement d'autres origines.
 app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',').map(s => s.trim()) : false }));
 app.use(security.securityHeaders);
+// Limite de requêtes par adresse IP (bibliothèque express-rate-limit) : freine les robots et les attaques par force brute
+const { rateLimit } = require('express-rate-limit');
+const limitMsg = { message: 'Trop de requêtes. Réessaie dans une minute.' };
+app.use(['/api/webhooks', '/api/signature', '/api/desabonnement', '/api/auth'], rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false, message: limitMsg }));
+app.use('/api', rateLimit({ windowMs: 60 * 1000, limit: 900, standardHeaders: 'draft-8', legacyHeaders: false, message: limitMsg }));
 // Corps brut conservé seulement pour le webhook Messenger (vérification de la signature Meta).
 app.use(express.json({ limit: '2mb', verify: (req, res, buf) => { if (req.originalUrl.startsWith('/api/webhooks/messenger')) req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: false }));
@@ -76,7 +81,11 @@ app.use('/uploads', (req, res) => res.status(401).json({ message: 'Accès au fic
 
 const clientDist = path.join(__dirname, '..', 'client', 'dist');
 if (fs.existsSync(clientDist)) {
-  app.use(express.static(clientDist));
+  // Fichiers du site : ceux du dossier assets/ ont un nom unique à chaque version, on peut les garder 1 an en cache
+  app.use(express.static(clientDist, { setHeaders: (res, file) => {
+    if (file.includes(`${path.sep}assets${path.sep}`)) res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    else res.set('Cache-Control', 'no-cache');
+  } }));
 }
 
 const storage = multer.diskStorage({

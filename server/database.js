@@ -38,6 +38,10 @@ async function columnExists(table, column) {
 
 async function init() {
   await run('PRAGMA foreign_keys = ON');
+  // Plus rapide et plus sûr quand plusieurs requêtes arrivent en même temps (lectures pendant une écriture)
+  await run('PRAGMA journal_mode = WAL');
+  await run('PRAGMA synchronous = NORMAL');
+  await run('PRAGMA busy_timeout = 5000');
 
   await run(`CREATE TABLE IF NOT EXISTS clients (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
