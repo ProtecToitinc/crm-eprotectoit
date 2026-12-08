@@ -415,10 +415,17 @@ async function nextReference(prefix, table) {
 app.get('/api/quotes', auth, async (req, res) => {
   res.json(await db.all(`
     SELECT q.*, c.nom, c.prenom,
-      (SELECT COALESCE(NULLIF(di.web_link, ''), 'https://drive.google.com/file/d/' || di.drive_id || '/view')
-       FROM drive_items di WHERE di.client_id=q.client_id AND di.kind='file' AND di.status='ok'
-       AND (di.quote_id=q.id OR (di.quote_id IS NULL AND di.opportunite_id=q.opportunite_id AND q.opportunite_id IS NOT NULL))
-       ORDER BY (di.quote_id=q.id) DESC, di.synced_at DESC LIMIT 1) AS drive_url
+      COALESCE(
+        (SELECT COALESCE(NULLIF(di.web_link, ''), 'https://drive.google.com/file/d/' || di.drive_id || '/view')
+         FROM drive_items di
+         WHERE di.client_id=q.client_id AND di.kind='file' AND di.status='ok' AND di.quote_id=q.id
+         ORDER BY di.synced_at DESC, di.drive_id DESC LIMIT 1),
+        (SELECT COALESCE(NULLIF(di.web_link, ''), 'https://drive.google.com/file/d/' || di.drive_id || '/view')
+         FROM drive_items di
+         WHERE di.client_id=q.client_id AND di.kind='file' AND di.status='ok'
+           AND di.quote_id IS NULL AND di.opportunite_id=q.opportunite_id
+         ORDER BY di.synced_at DESC, di.drive_id DESC LIMIT 1)
+      ) AS drive_url
     FROM quotes q JOIN clients c ON q.client_id = c.id ORDER BY q.created_at DESC, q.id DESC`));
 });
 
