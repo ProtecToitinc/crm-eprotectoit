@@ -24,7 +24,7 @@ export default function Integrations() {
 
   useEffect(() => {
     const d = cfg.data;
-    if (d) setForm(f => ({ metaPageId: d.meta.pageId || '', metaPageToken: '', metaAdAccountId: d.ads?.accountId || '', metaAdsToken: '', notifyEmails: d.notifications.emails || '', driveRootId: d.drive.rootId || '', driveLeadsId: d.drive.leadsId || '', ...f, ...{ metaPageId: d.meta.pageId || '', notifyEmails: d.notifications.emails || '' } }));
+    if (d) setForm(f => ({ metaPageId: d.meta.pageId || '', metaPageToken: '', metaLeadsToken: '', metaAdAccountId: d.ads?.accountId || '', metaAdsToken: '', notifyEmails: d.notifications.emails || '', driveRootId: d.drive.rootId || '', driveLeadsId: d.drive.leadsId || '', ...f, ...{ metaPageId: d.meta.pageId || '', notifyEmails: d.notifications.emails || '' } }));
   }, [cfg.data]);
   const refreshAll = () => { cfg.reload(); drive.reload(); health.reload(); google.reload(); notifyBadges(); };
   const run = async (fn, ok) => {
@@ -32,7 +32,7 @@ export default function Integrations() {
     try { const r = await fn(); if (r?.ok === false) throw new Error(r.message || 'Opération refusée'); if (ok) showToast(ok); refreshAll(); return r; }
     catch (e) { setErr(e.message || 'Erreur'); return null; } finally { setBusy(false); }
   };
-  const save = () => run(() => api.integrations.save(form).then(() => setForm(f => ({ ...f, metaPageToken: '', metaAdsToken: '' }))), 'Configuration enregistrée');
+  const save = () => run(() => api.integrations.save(form).then(() => setForm(f => ({ ...f, metaPageToken: '', metaLeadsToken: '', metaAdsToken: '' }))), 'Configuration enregistrée');
   const connectGoogle = async () => {
     const { url } = await api.google.authUrl();
     const popup = window.open(url, 'google-auth', 'width=520,height=700');
@@ -93,9 +93,10 @@ export default function Integrations() {
       </Section>
 
       <Section title="Meta Ads — leads">
-        <p style={{ fontSize: 13, color: 'var(--fg-muted)', marginTop: 0 }}>Les jetons sont chiffrés et ne sont jamais réaffichés. Sans jeton, tu peux brancher Make ou Zapier avec le webhook plus bas.</p>
+        <p style={{ fontSize: 13, color: 'var(--fg-muted)', marginTop: 0 }}>Le CRM récupère les demandes directement de Meta. Le jeton dédié aux formulaires ne remplace pas celui de Messenger.</p>
         <Field label="ID de la Page Facebook"><input style={inputStyle} value={form.metaPageId || ''} onChange={e => setForm(f => ({ ...f, metaPageId: e.target.value }))} inputMode="numeric" /></Field>
-        <Field label={`Jeton d’accès de la Page ${cfg.data?.meta.hasToken ? '(déjà enregistré)' : ''}`} style={{ marginTop: 10 }}><input type="password" name="meta-page-token" autoComplete="new-password" style={inputStyle} placeholder="Laisser vide pour conserver" value={form.metaPageToken || ''} onChange={e => setForm(f => ({ ...f, metaPageToken: e.target.value }))} /></Field>
+        <Field label={`Jeton formulaires Meta ${cfg.data?.meta.hasLeadToken ? '(déjà enregistré)' : ''}`} style={{ marginTop: 10 }}><input type="password" name="meta-leads-token" autoComplete="new-password" style={inputStyle} placeholder="Laisser vide pour conserver" value={form.metaLeadsToken || ''} onChange={e => setForm(f => ({ ...f, metaLeadsToken: e.target.value }))} /></Field>
+        <Field label={`Jeton de la Page (Messenger et connexion existante) ${cfg.data?.meta.hasPageToken ? '(déjà enregistré)' : ''}`} style={{ marginTop: 10 }}><input type="password" name="meta-page-token" autoComplete="new-password" style={inputStyle} placeholder="Laisser vide pour conserver" value={form.metaPageToken || ''} onChange={e => setForm(f => ({ ...f, metaPageToken: e.target.value }))} /></Field>
         <Field label="ID du compte publicitaire (pour les coûts)" style={{ marginTop: 10 }}><input style={inputStyle} value={form.metaAdAccountId || ''} onChange={e => setForm(f => ({ ...f, metaAdAccountId: e.target.value }))} placeholder="Ex. 1234567890" /></Field>
         <Field label={`Jeton publicitaire (ads_read, optionnel) ${cfg.data?.ads?.hasToken ? '(déjà enregistré)' : ''}`} style={{ marginTop: 10 }}><input type="password" name="meta-ads-token" autoComplete="new-password" style={inputStyle} value={form.metaAdsToken || ''} onChange={e => setForm(f => ({ ...f, metaAdsToken: e.target.value }))} /></Field>
         <p style={{ fontSize: 13 }}>Dernière vérification réussie : <b>{when(cfg.data?.meta.lastOk)}</b>. {cfg.data?.meta.lastError && <span style={{ color: '#c4584f' }}>{cfg.data.meta.lastError}</span>}</p>

@@ -31,7 +31,7 @@ async function health() {
   const pending = (await db.get("SELECT COUNT(*) n FROM drive_items WHERE status IN ('validation','erreur')")).n;
   if (driveErr) add('drive-error', 'erreur', `Synchronisation Drive en échec : ${driveErr}`);
   if (pending) add('drive-review', 'avertissement', `${pending} élément(s) Drive à valider avant d’activer la synchronisation automatique.`);
-  const metaToken = await getSetting('meta_page_token'), metaPage = await getSetting('meta_page_id');
+  const metaToken = await leads.getMetaLeadToken(), metaPage = await getSetting('meta_page_id');
   const metaLastOk = await getSetting('meta_last_ok'), metaErr = await getSetting('meta_last_error');
   if (metaToken && metaPage) {
     if (metaErr) add('meta-error', 'erreur', `Meta ne répond plus : ${metaErr}`);

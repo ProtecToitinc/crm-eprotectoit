@@ -214,11 +214,17 @@ async function graphPages(endpoint, token, params) {
   }
   return all;
 }
+// Separate lead collection from Messenger: a restricted lead credential must
+// not replace the Page credential used to reply to Messenger conversations.
+async function getMetaLeadToken() {
+  return (await getSecret('meta_leads_token')) || (await getSecret('meta_page_token'));
+}
+
 async function pollMeta({ historique = false } = {}) {
   if (polling) return { ok: false, message: 'Interrogation déjà en cours' };
   polling = true;
   try {
-    const pageId = await setting('meta_page_id'), token = await getSecret('meta_page_token');
+    const pageId = await setting('meta_page_id'), token = await getMetaLeadToken();
     if (!pageId || !token) return { ok: false, message: 'Meta non connecté' };
     if (!/^\d+$/.test(pageId)) return { ok: false, message: 'ID de Page invalide' };
     await set('meta_last_attempt', new Date().toISOString());
@@ -380,10 +386,12 @@ function register(app, { auth }) {
 
   app.post('/api/meta/poll', auth, async (req, res) => res.json(await pollMeta()));
   app.get('/api/integrations', auth, async (req, res) => {
-    const token = await getSetting('meta_page_token');
+    const token = await getMetaLeadToken();
+    const hasLeadToken = !!(await getSecret('meta_leads_token'));
+    const hasPageToken = !!(await getSecret('meta_page_token'));
     res.json({
       ads: { accountId: await setting('meta_ad_account_id'), hasToken: !!(await getSetting('meta_ads_token')), lastOk: await setting('ads_last_ok'), lastError: await setting('ads_last_error') },
-      meta: { pageId: await setting('meta_page_id'), hasToken: !!token, lastOk: await setting('meta_last_ok'), lastError: await setting('meta_last_error') },
+      meta: { pageId: await setting('meta_page_id'), hasToken: !!token, hasLeadToken, hasPageToken, lastOk: await setting('meta_last_ok'), lastError: await setting('meta_last_error') },
       notifications: { emails: await setting('notify_emails', 'info@eprotectoit.com') },
       webhook: { configured: !!(await getSetting('leads_webhook_key')) },
       drive: { rootId: await setting('drive_root_id', '1Xg_dEIz77yVxZQ20hfHXN4rd_uE7vLfN'), leadsId: await setting('drive_leads_id', '1eFQSjqzmzTseq31FJpp_D72mB2CUDr9S') }
@@ -396,6 +404,7 @@ function register(app, { auth }) {
       await set('meta_page_id', b.metaPageId);
     }
     if ('metaPageToken' in b && b.metaPageToken) await setSecret('meta_page_token', short(b.metaPageToken, 4000));
+    if ('metaLeadsToken' in b && b.metaLeadsToken) await setSecret('meta_leads_token', short(b.metaLeadsToken, 4000));
     if ('metaAdAccountId' in b) {
       const id = String(b.metaAdAccountId || '').replace(/^act_/, '');
       if (id && !/^d+$/.test(id)) return res.status(400).json({ message: 'ID de compte publicitaire invalide' });
@@ -426,6 +435,6 @@ function register(app, { auth }) {
     await set('notify_last_ok', new Date().toISOString()); await set('notify_last_error', '');
     res.json({ ok: true });
   });
-  app.post('/api/meta/disconnect', auth, async (req, res) => { await setSecret('meta_page_token', ''); await set('meta_page_id', ''); res.json({ ok: true }); });
+  app.post('/api/meta/disconnect', auth, async (req, res) => { await setSecret('meta_leads_token', ''); await setSecret('meta_page_token', ''); await set('meta_page_id', ''); res.json({ ok: true }); });
 }
-module.exports = { register, normalize, ingestLead, notifyLead, pollMeta, retryNotifications, convertLead, STATUSES };
+module.exports = { register, normalize, ingestLead, notifyLead, pollMeta, getMetaLeadToken, retryNotifications, convertLead, STATUSES };
