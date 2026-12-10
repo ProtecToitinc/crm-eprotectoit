@@ -23,6 +23,34 @@ function buildMonthGrid(year, month) {
   });
 }
 
+const GOOGLE_TYPES = {
+  personnel: { hue: '#9862bb', label: 'Personnel' },
+  vente: { hue: '#198b83', label: 'Vente/Production' },
+};
+
+const eventMeta = e => GOOGLE_TYPES[e.google_source] || EVENT_TYPES[e.type] || EVENT_TYPES.rdv;
+const eventTitle = e => [e.google_label, [e.heure, e.titre].filter(Boolean).join(' ')]
+  .filter(Boolean).join(' · ');
+
+// Only the configured Google write calendar can match an existing CRM event.
+function mergeAgenda(crmEvents, googleEvents) {
+  const linked = new Map(crmEvents.filter(e => e.google_event_id).map(e => [e.google_event_id, e]));
+  const matched = new Set();
+  const overlays = googleEvents.map(e => {
+    const local = e.google_event_id && linked.get(e.google_event_id);
+    if (!local || !e.google_first_day) return e;
+    matched.add(local.id);
+    if (e.google_private || e.all_day) return e;
+    return {
+      ...local,
+      google_source: e.google_source, google_label: e.google_label,
+      titre: e.titre, heure: e.heure, date_debut: e.date_debut,
+      crm_title: local.titre,
+    };
+  });
+  return [...crmEvents.filter(e => !matched.has(e.id)), ...overlays];
+}
+
 const chipStyle = meta => ({
   fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 5, background: soft(meta.hue), color: meta.hue,
   whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', border: 'none', textAlign: 'left',
@@ -34,10 +62,11 @@ export default function Calendrier() {
   const compact = useMedia('(max-width: 640px)');
   const [cursor, setCursor] = useState(() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1); });
   const [events, setEvents] = useState([]);
+  const [agenda, setAgenda] = useState({ events: [], sources: [], error: '' });
   const [loadError, setLoadError] = useState('');
   const [google, setGoogle] = useState({ configured: false, connected: false, calendarSelected: false });
   const [calendars, setCalendars] = useState([]);
-  const [syncing, setSyncing] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [selected, setSelected] = useState(today);
   const [expanded, setExpanded] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -69,13 +98,43 @@ export default function Calendrier() {
     return () => { off = true; };
   }, [google.connected, refreshKey]);
 
+  useEffect(() => {
+    setAgenda({ events: [], sources: [], error: '' });
+    if (!google.connected) { setGoogleLoading(false); return undefined; }
+    let off = false;
+    let busy = false;
+    const reloadAgenda = async () => {
+      if (busy || document.visibilityState === 'hidden') return;
+      busy = true;
+      setGoogleLoading(true);
+      try {
+        const r = await api.google.agenda(firstKey, lastKey);
+        if (!off) setAgenda({ events: r?.events || [], sources: r?.sources || [], error: '' });
+      } catch {
+        if (!off) setAgenda({ events: [], sources: [], error: 'Impossible de charger les calendriers Google.' });
+      } finally {
+        busy = false;
+        if (!off) setGoogleLoading(false);
+      }
+    };
+    void reloadAgenda();
+    const interval = window.setInterval(reloadAgenda, 60_000);
+    document.addEventListener('visibilitychange', reloadAgenda);
+    return () => {
+      off = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', reloadAgenda);
+    };
+  }, [firstKey, lastKey, refreshKey, google.connected]);
+
   useEffect(() => () => clearInterval(pollRef.current), []);
 
   const eventsByDay = useMemo(() => {
     const map = {};
-    events.forEach(e => { (map[e.date_debut] = map[e.date_debut] || []).push(e); });
+    mergeAgenda(events, agenda.events).forEach(e => { (map[e.date_debut] = map[e.date_debut] || []).push(e); });
+    for (const items of Object.values(map)) items.sort((a, b) => (a.heure || '').localeCompare(b.heure || ''));
     return map;
-  }, [events]);
+  }, [events, agenda.events]);
 
   const goMonth = delta => setCursor(c => new Date(c.getFullYear(), c.getMonth() + delta, 1));
   const goToday = () => {
@@ -104,20 +163,7 @@ export default function Calendrier() {
     }, 800);
   });
 
-  const handleSync = () => guarded(async () => {
-    setSyncing(true);
-    try {
-      const r = await api.google.sync();
-      if (r?.ok) {
-        showToast(`Synchronisé — ${r.imported} événement(s) importé(s)`);
-        bumpRefresh();
-      } else {
-        showToast(r?.message || 'Erreur de synchronisation');
-      }
-    } finally {
-      setSyncing(false);
-    }
-  });
+  const handleRefreshCalendars = () => bumpRefresh();
 
   const handleDisconnect = () => guarded(async () => {
     if (!confirm('Déconnecter Google Calendar ?')) return;
@@ -169,12 +215,23 @@ export default function Calendrier() {
           </div>
 
           <GoogleControl
-            google={google} calendars={calendars} syncing={syncing}
-            onConnect={handleConnect} onSync={handleSync} onDisconnect={handleDisconnect}
+            google={google} calendars={calendars} loading={googleLoading}
+            onConnect={handleConnect} onRefresh={handleRefreshCalendars} onDisconnect={handleDisconnect}
             onSelectCalendar={handleSelectCalendar} onCreateCalendar={handleCreateCalendar}
           />
         </div>
 
+        {agenda.sources.length > 0 && (
+          <div aria-label="Sources Google Calendar" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12, fontSize: 12 }}>
+            {agenda.sources.map(source => (
+              <span key={source.key} title={source.status === 'ok' ? 'Agenda Google' : 'Accès au calendrier Google à vérifier'}
+                style={{ padding: '3px 8px', borderRadius: 6, fontWeight: 700, color: GOOGLE_TYPES[source.key]?.hue, background: soft(GOOGLE_TYPES[source.key]?.hue || '#888') }}>
+                {source.label}{source.status !== 'ok' ? ' (indisponible)' : source.active ? ' (nouveaux rendez-vous)' : ''}
+              </span>
+            ))}
+          </div>
+        )}
+        {agenda.error && <div role="status" style={{ marginBottom: 12, color: 'var(--fg-muted)', fontSize: 12 }}>{agenda.error}</div>}
         {loadError && <div role="alert" style={{ marginBottom: 12, color: '#c4584f', fontSize: 13, fontWeight: 600 }}>{loadError}</div>}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7,minmax(0,1fr))', gap: compact ? 4 : 6, marginBottom: 8 }}>
@@ -211,14 +268,14 @@ export default function Calendrier() {
 
                 {compact ? (
                   <div style={{ display: 'flex', justifyContent: 'center', gap: 3, flexWrap: 'wrap' }}>
-                    {dayEvents.slice(0, 4).map(e => <span key={e.id} style={{ width: 6, height: 6, borderRadius: '50%', background: (EVENT_TYPES[e.type] || EVENT_TYPES.rdv).hue }} />)}
+                    {dayEvents.slice(0, 4).map(e => <span key={e.id} style={{ width: 6, height: 6, borderRadius: '50%', background: eventMeta(e).hue }} />)}
                   </div>
                 ) : (
                   <>
                     {visible.map(e => (
-                      <button key={e.id} type="button" title={`${e.heure ? e.heure + ' ' : ''}${e.titre}${fullName(e) ? ' — ' + fullName(e) : ''}`}
+                      <button key={e.id} type="button" title={eventTitle(e)} aria-label={eventTitle(e)}
                         onClick={ev => { ev.stopPropagation(); setEditing(e); }}
-                        style={chipStyle(EVENT_TYPES[e.type] || EVENT_TYPES.rdv)}>{e.heure ? `${e.heure} ` : ''}{e.titre}</button>
+                        style={chipStyle(eventMeta(e))}>{e.google_label ? `${e.google_label} · ` : ''}{e.heure ? `${e.heure} ` : ''}{e.titre}</button>
                     ))}
                     {dayEvents.length > 3 && (
                       <button type="button" onClick={ev => { ev.stopPropagation(); setExpanded(showAll ? null : cell.key); }}
@@ -242,7 +299,7 @@ export default function Calendrier() {
           </div>
           {selectedEvents.length === 0 && <p style={{ margin: 0, fontSize: 13, color: 'var(--fg-faint)' }}>Rien de prévu ce jour-là</p>}
           {selectedEvents.map(e => {
-            const meta = EVENT_TYPES[e.type] || EVENT_TYPES.rdv;
+            const meta = eventMeta(e);
             return (
               <button key={e.id} type="button" onClick={() => setEditing(e)} className="row-hover" style={{
                 display: 'flex', alignItems: 'center', gap: 12, width: '100%', padding: '9px 6px', border: 'none', borderTop: '1px solid var(--border)',
@@ -252,7 +309,7 @@ export default function Calendrier() {
                 <span style={{ width: 44, fontSize: 12.5, fontWeight: 800, color: 'var(--fg-muted)', flexShrink: 0 }}>{e.heure || '—'}</span>
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: 'block', fontSize: 13.5, fontWeight: 700 }}>{e.titre}</span>
-                  <span style={{ display: 'block', fontSize: 12, color: 'var(--fg-muted)' }}>{[fullName(e), e.ville].filter(Boolean).join(' · ') || meta.label}</span>
+                  <span style={{ display: 'block', fontSize: 12, color: 'var(--fg-muted)' }}>{[e.google_label, fullName(e), e.ville].filter(Boolean).join(' · ') || meta.label}</span>
                 </span>
               </button>
             );
@@ -260,15 +317,28 @@ export default function Calendrier() {
         </div>
       )}
 
-      {editing && <EventModal event={editing} onClose={() => setEditing(null)} />}
+      {editing && (editing.google_read_only
+        ? <GoogleEventDetails event={editing} onClose={() => setEditing(null)} />
+        : <EventModal event={editing} onClose={() => setEditing(null)} />)}
     </div>
+  );
+}
+
+function GoogleEventDetails({ event, onClose }) {
+  return (
+    <Modal title={event.titre} onClose={onClose} width={440}
+      footer={<button type="button" className="btn-ghost" onClick={onClose} style={btnGhost}>Fermer</button>}>
+      <p style={{ margin: 0 }}>{event.google_label} · {fmtDay(event.date_debut, { day: 'numeric', month: 'long', year: 'numeric' })}
+        {event.heure ? ' · ' + event.heure : event.all_day ? ' · Toute la journée' : ''}</p>
+      <p style={{ margin: 0, color: 'var(--fg-muted)' }}>Événement Google en lecture seule dans le CRM.</p>
+    </Modal>
   );
 }
 
 function EventModal({ event, onClose }) {
   const { openDeal, showToast, bumpRefresh } = useUI();
   const [form, setForm] = useState({
-    titre: event.titre || '', type: event.type || 'rdv', date_debut: event.date_debut || '',
+    titre: event.crm_title || event.titre || '', type: event.type || 'rdv', date_debut: event.date_debut || '',
     heure: event.heure || '', client_id: event.client_id || ''
   });
   const [clients, setClients] = useState([]);
@@ -356,7 +426,7 @@ function EventModal({ event, onClose }) {
   );
 }
 
-function GoogleControl({ google, calendars, syncing, onConnect, onSync, onDisconnect, onSelectCalendar, onCreateCalendar }) {
+function GoogleControl({ google, calendars, loading, onConnect, onRefresh, onDisconnect, onSelectCalendar, onCreateCalendar }) {
   if (!google.configured) {
     return <span style={{ fontSize: 11.5, color: 'var(--fg-faint)' }}>Google Calendar non configuré</span>;
   }
@@ -376,15 +446,15 @@ function GoogleControl({ google, calendars, syncing, onConnect, onSync, onDiscon
 
   return (
     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-      <select aria-label="Calendrier Google" value={calendars.find(c => c.selected)?.id || ''} onChange={e => onSelectCalendar(e.target.value)} style={selectStyle}>
+      <select aria-label="Calendrier Google pour les nouveaux rendez-vous" title="Calendrier Google pour les nouveaux rendez-vous" value={calendars.find(c => c.selected)?.id || ''} onChange={e => onSelectCalendar(e.target.value)} style={selectStyle}>
         <option value="" disabled>Choisir un calendrier…</option>
         {calendars.map(c => <option key={c.id} value={c.id}>{c.name}{c.primary ? ' (principal)' : ''}</option>)}
       </select>
       {calendars.length === 0 && (
         <button onClick={onCreateCalendar} className="btn-ghost" style={small}>Créer un calendrier CRM</button>
       )}
-      <button onClick={onSync} disabled={syncing || !google.calendarSelected} className="btn-ghost" style={{ ...small, opacity: (syncing || !google.calendarSelected) ? .5 : 1 }}>
-        <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />{syncing ? 'Synchronisation…' : 'Synchroniser'}
+      <button onClick={onRefresh} disabled={loading} className="btn-ghost" style={{ ...small, opacity: loading ? .5 : 1 }}>
+        <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />{loading ? 'Actualisation…' : 'Actualiser les agendas'}
       </button>
       <button onClick={onDisconnect} title="Déconnecter Google Calendar" aria-label="Déconnecter Google Calendar" className="iconbtn" style={iconBtn}><Unlink size={14} /></button>
     </div>

@@ -709,6 +709,13 @@ app.post('/api/google/sync', auth, async (req, res) => {
   res.json(result);
 });
 
+app.get('/api/google/agenda', auth, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const result = await google.agendaView(req.query.debut, req.query.fin);
+  if (!result) return bad(res, 'Période de calendrier invalide');
+  res.json(result);
+});
+
 app.get('/api/google/calendars', auth, async (req, res) => {
   res.json(await google.listCalendars());
 });

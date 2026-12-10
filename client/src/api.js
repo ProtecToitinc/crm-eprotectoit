@@ -255,6 +255,7 @@ export const api = {
     authUrl: () => req('GET', '/google/auth-url'),
     disconnect: () => req('POST', '/google/disconnect'),
     sync: () => req('POST', '/google/sync'),
+    agenda: (debut, fin) => req('GET', `/google/agenda${qs({ debut, fin })}`),
     calendars: () => req('GET', '/google/calendars'),
     setCalendar: (calendarId) => req('POST', '/google/calendar', { calendarId }),
     createCalendar: () => req('POST', '/google/calendar/create')

@@ -111,17 +111,46 @@ function eventTitle(ev) {
   return who ? `${ev.titre} — ${who}` : ev.titre;
 }
 
+// CRM event date and time are wall-clock values in Québec, not server time.
+const APPOINTMENT_ZONE = 'America/Toronto';
+const appointmentClock = new Intl.DateTimeFormat('en-CA', {
+  timeZone: APPOINTMENT_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+function appointmentLocalParts(instant) {
+  const p = Object.fromEntries(appointmentClock.formatToParts(instant).map(({type, value}) => [type, value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}`, seconds: p.second };
+}
+function appointmentInstant(date, time) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) {
+    throw new Error('Date ou heure de rendez-vous invalide');
+  }
+  const wall = Date.parse(`${date}T${time}:00Z`);
+  if (!Number.isFinite(wall)) throw new Error('Date ou heure de rendez-vous invalide');
+  // Use offsets observed before/after this date to handle transition days.
+  const candidates = [wall - 86400000, wall + 86400000].map(ms => {
+    const p = appointmentLocalParts(new Date(ms));
+    const localAsUtc = Date.parse(`${p.date}T${p.time}:${p.seconds}Z`);
+    return wall - (localAsUtc - ms);
+  }).sort((a, b) => a - b);
+  const ms = candidates.find(candidate => {
+    const p = appointmentLocalParts(new Date(candidate));
+    return p.date === date && p.time === time;
+  });
+  if (ms === undefined) throw new Error('Date ou heure de rendez-vous invalide à Montréal');
+  return new Date(ms);
+}
+
 function toGoogleEvent(ev) {
   const date = ev.date_debut;
   const time = ev.heure || '09:00';
-  const start = `${date}T${time}:00`;
-  const startDate = new Date(start);
+  const startDate = appointmentInstant(date, time);
   const end = new Date(startDate.getTime() + 60 * 60 * 1000);
   return {
     summary: eventTitle(ev),
     description: ev.ville ? `Secteur : ${ev.ville}` : undefined,
-    start: { dateTime: startDate.toISOString() },
-    end: { dateTime: end.toISOString() }
+    start: { dateTime: startDate.toISOString(), timeZone: APPOINTMENT_ZONE },
+    end: { dateTime: end.toISOString(), timeZone: APPOINTMENT_ZONE }
   };
 }
 
@@ -145,6 +174,131 @@ async function deleteEventOut(ev) {
   if (!client || !calendarId || !ev.google_event_id) return;
   const cal = calendarApi(client);
   await cal.events.delete({ calendarId, eventId: ev.google_event_id }).catch(() => {});
+}
+
+
+const GOOGLE_AGENDA_CALENDARS = [
+  { key: 'personnel', label: 'Personnel', name: 'ProtecToit Personnel' },
+  { key: 'vente', label: 'Vente/Production', name: 'Calendrier ProtecToit Vente/Production' },
+];
+
+const calendarName = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+const DAYS_MS = 86_400_000;
+function dateDayMs(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const ms = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value ? ms : NaN;
+}
+const keyFromDay = ms => new Date(ms).toISOString().slice(0, 10);
+function agendaBounds(first, last) {
+  const fromDay = dateDayMs(first);
+  const toDay = dateDayMs(last);
+  if (!Number.isFinite(fromDay) || !Number.isFinite(toDay) || toDay < fromDay || toDay - fromDay >= 42 * DAYS_MS) return null;
+  return {
+    fromDay, toDay,
+    timeMin: appointmentInstant(first, '00:00').toISOString(),
+    timeMax: appointmentInstant(keyFromDay(toDay + DAYS_MS), '00:00').toISOString(),
+  };
+}
+
+function visibleAgendaRows(event, source, active, { fromDay, toDay }) {
+  if (!event?.id || event.status === 'cancelled') return [];
+  const allDay = Boolean(event.start?.date);
+  const isPrivate = ['private', 'confidential'].includes(event.visibility);
+  let first, last, time;
+  if (allDay) {
+    first = dateDayMs(event.start.date);
+    last = Math.max(first, dateDayMs(event.end?.date) - DAYS_MS || first);
+  } else {
+    const start = Date.parse(event.start?.dateTime);
+    if (!Number.isFinite(start)) return [];
+    const parts = appointmentLocalParts(new Date(start));
+    time = parts.time;
+    first = dateDayMs(parts.date);
+    const end = Date.parse(event.end?.dateTime);
+    last = end > start
+      ? dateDayMs(appointmentLocalParts(new Date(end - 1)).date)
+      : first;
+  }
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return [];
+  const rows = [];
+  for (let day = Math.max(first, fromDay); day <= Math.min(last, toDay); day += DAYS_MS) {
+    const date_debut = keyFromDay(day);
+    rows.push({
+      id: 'google:' + source.key + ':' + event.id + ':' + date_debut,
+      google_event_id: active ? event.id : null,
+      titre: isPrivate ? 'Occupé (privé)' : String(event.summary || 'Événement Google').slice(0, 300),
+      type: 'rdv', date_debut, heure: day === first ? time || null : null,
+      google_source: source.key, google_label: source.label,
+      google_private: isPrivate, google_read_only: true, all_day: allDay,
+      google_first_day: day === first,
+    });
+  }
+  return rows;
+}
+
+async function listAgendaCalendars(cal) {
+  const out = [];
+  let pageToken;
+  for (let page = 0; page < 10; page++) {
+    const { data } = await cal.calendarList.list({
+      minAccessRole: 'reader', maxResults: 250, pageToken,
+      fields: 'nextPageToken,items(id,summary,summaryOverride,primary)',
+    }, { timeout: 6_000 });
+    out.push(...(data.items || []));
+    pageToken = data.nextPageToken;
+    if (!pageToken) return out;
+  }
+  throw new Error('Liste Google Calendar trop longue');
+}
+
+async function readAgendaSource(cal, calendarId, source, activeId, bounds) {
+  const rows = [];
+  let pageToken;
+  for (let page = 0; page < 6; page++) {
+    const { data } = await cal.events.list({
+      calendarId, timeMin: bounds.timeMin, timeMax: bounds.timeMax, timeZone: APPOINTMENT_ZONE,
+      maxResults: 250, pageToken, singleEvents: true, orderBy: 'startTime', showDeleted: false,
+      fields: 'nextPageToken,items(id,status,start,end,summary,visibility)',
+    }, { timeout: 6_000 });
+    for (const e of data.items || []) rows.push(...visibleAgendaRows(e, source, calendarId === activeId, bounds));
+    pageToken = data.nextPageToken;
+    if (!pageToken) return rows;
+  }
+  throw new Error('Période Google Calendar trop chargée');
+}
+
+async function agendaView(first, last) {
+  const bounds = agendaBounds(first, last);
+  if (!bounds) return null;
+  const client = await getAuthedClient();
+  if (!client) return { events: [], sources: [] };
+  const activeId = await getActiveCalendarId();
+  const cal = calendarApi(client);
+  let available;
+  try {
+    available = await listAgendaCalendars(cal);
+  } catch {
+    return { events: [], sources: GOOGLE_AGENDA_CALENDARS.map(({ key, label }) => ({ key, label, status: 'unavailable' })) };
+  }
+  const results = await Promise.all(GOOGLE_AGENDA_CALENDARS.map(async source => {
+    const { key, label } = source;
+    const wanted = calendarName(source.name);
+    const matching = available.filter(c => c.id && [c.summary, c.summaryOverride].some(n => calendarName(n) === wanted));
+    const chosen = matching.length === 1 ? matching[0] :
+      key === 'personnel' && matching.filter(c => c.primary).length === 1 ? matching.find(c => c.primary) : null;
+    if (!chosen) return { key, label, status: matching.length ? 'ambiguous' : 'missing', events: [] };
+    try {
+      const events = await readAgendaSource(cal, chosen.id, source, activeId, bounds);
+      return { key, label, status: 'ok', active: chosen.id === activeId, events };
+    } catch {
+      return { key, label, status: 'unavailable', events: [] };
+    }
+  }));
+  return {
+    events: results.flatMap(r => r.events),
+    sources: results.map(({ events, ...source }) => source),
+  };
 }
 
 async function syncAll() {
@@ -176,8 +330,8 @@ async function syncAll() {
     const existing = await db.get('SELECT id FROM evenements WHERE google_event_id = ?', [gEvent.id]);
     if (existing) continue;
     const dt = new Date(gEvent.start.dateTime);
-    const date_debut = dt.toISOString().slice(0, 10);
-    const heure = dt.toISOString().slice(11, 16);
+    if (Number.isNaN(dt.getTime())) continue;
+    const { date: date_debut, time: heure } = appointmentLocalParts(dt);
     await db.run(
       'INSERT INTO evenements (titre,type,date_debut,heure,google_event_id) VALUES (?,?,?,?,?)',
       [gEvent.summary || 'Événement Google', 'rdv', date_debut, heure, gEvent.id]
@@ -205,5 +359,5 @@ async function sendMail({to,subject,text,html}) {
 }
 module.exports = {
   configured, getAuthUrl, handleCallback, disconnect, status, syncEventOut, deleteEventOut, syncAll, getAuthedClient, driveApi, hasScope, noteAuthError, clearAuthError, sendMail, SCOPE_CALENDAR, SCOPE_DRIVE, SCOPE_GMAIL,
-  listCalendars, setCalendarId, getActiveCalendarId, createDedicatedCalendar
+  listCalendars, setCalendarId, getActiveCalendarId, createDedicatedCalendar, agendaView
 };
