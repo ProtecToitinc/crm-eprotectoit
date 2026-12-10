@@ -14,7 +14,7 @@ function setup(initial={}) {
     getSetting: async name=>settings.get(name),
     setSetting: async (name,value)=>settings.set(name,value),
   }};
-  const ctx={require:n=>n==='crypto'?require(n):externals[n],module:{exports:{}},process:{env:{}}, URL, console,
+  const ctx={require:n=>n==='crypto'?require(n):externals[n],module:{exports:{}},process:{env:{}}, URL, console, AbortSignal,
     fetch: async (uri,options)=>{fetched.push({uri:String(uri),auth:options.headers.Authorization});return {ok:true,json:async()=>({data:[]})};}};
   vm.createContext(ctx); vm.runInContext(source,ctx);
   const app = Object.fromEntries(['get','post','put','delete'].map(method=>[method,(path,...fns)=>route.set(method+':'+path,fns.at(-1))]));

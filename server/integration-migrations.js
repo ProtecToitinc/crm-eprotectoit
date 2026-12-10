@@ -19,6 +19,12 @@ async function migrate() {
   )`);
   await db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_leads_source_external ON leads(source,external_id)');
   await db.run('CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(statut,vu)');
+  await db.run(`CREATE TABLE IF NOT EXISTS meta_lead_events (
+    lead_id TEXT PRIMARY KEY, page_id TEXT NOT NULL, form_id TEXT NOT NULL, ad_id TEXT NOT NULL,
+    received_at TEXT NOT NULL DEFAULT (datetime('now')), retry_at TEXT NOT NULL DEFAULT (datetime('now')),
+    attempts INTEGER NOT NULL DEFAULT 0, done_at TEXT, last_error TEXT
+  )`);
+  await db.run('CREATE INDEX IF NOT EXISTS idx_meta_lead_events_due ON meta_lead_events(page_id,retry_at) WHERE done_at IS NULL');
   await db.run(`CREATE TABLE IF NOT EXISTS drive_items (
     drive_id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,name TEXT NOT NULL,parent_id TEXT,

@@ -321,6 +321,8 @@ function register(app, { auth }) {
   app.post('/api/webhooks/messenger', async (req, res) => {
     const t0 = Date.now();
     if (!validSignature(req.rawBody, req.headers['x-hub-signature-256'], await appSecret())) return res.sendStatus(403);
+    try { await require('./meta-webhook').enqueue(req.body); }
+    catch { console.error('[meta-webhook] mise en file impossible'); return res.sendStatus(503); }
     res.sendStatus(200);
     try { if (await enabled()) dispatch(req.body, t0); } catch (e) { console.error('[messenger]', errMsg(e)); }
   });

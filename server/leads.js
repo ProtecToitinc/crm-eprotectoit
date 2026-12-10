@@ -195,7 +195,7 @@ let polling = false;
 async function graphGet(endpoint, token, params = {}) {
   const u = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/${endpoint.replace(/^\//, '')}`);
   for (const [k, v] of Object.entries(params)) u.searchParams.set(k, String(v));
-  const response = await fetch(u, { headers: { Authorization: `Bearer ${token}` } }); // jeton en en-tête, jamais dans l'URL
+  const response = await fetch(u, { signal: AbortSignal.timeout(10000), headers: { Authorization: `Bearer ${token}` } }); // jeton en en-tête, jamais dans l'URL
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.error) {
     const detail = short(data.error?.message, 160).replace(/access_token=[^&\s]+/gi, '[masqué]');
@@ -221,6 +221,7 @@ async function getMetaLeadToken() {
 }
 
 async function pollMeta({ historique = false } = {}) {
+  if (process.env.META_LEADS_MODE === 'webhook') return { ok: false, message: 'La réception directe est active; la liste des formulaires n’est plus interrogée.' };
   if (polling) return { ok: false, message: 'Interrogation déjà en cours' };
   polling = true;
   try {
@@ -389,9 +390,10 @@ function register(app, { auth }) {
     const token = await getMetaLeadToken();
     const hasLeadToken = !!(await getSecret('meta_leads_token'));
     const hasPageToken = !!(await getSecret('meta_page_token'));
+    const direct = process.env.META_LEADS_MODE === 'webhook' ? await require('./meta-webhook').status() : { mode: 'poll' };
     res.json({
       ads: { accountId: await setting('meta_ad_account_id'), hasToken: !!(await getSetting('meta_ads_token')), lastOk: await setting('ads_last_ok'), lastError: await setting('ads_last_error') },
-      meta: { pageId: await setting('meta_page_id'), hasToken: !!token, hasLeadToken, hasPageToken, lastOk: await setting('meta_last_ok'), lastError: await setting('meta_last_error') },
+      meta: { pageId: await setting('meta_page_id'), hasToken: !!token, hasLeadToken, hasPageToken, lastOk: await setting('meta_last_ok'), lastError: await setting('meta_last_error'), ...direct },
       notifications: { emails: await setting('notify_emails', 'info@eprotectoit.com') },
       webhook: { configured: !!(await getSetting('leads_webhook_key')) },
       drive: { rootId: await setting('drive_root_id', '1Xg_dEIz77yVxZQ20hfHXN4rd_uE7vLfN'), leadsId: await setting('drive_leads_id', '1eFQSjqzmzTseq31FJpp_D72mB2CUDr9S') }
@@ -437,4 +439,4 @@ function register(app, { auth }) {
   });
   app.post('/api/meta/disconnect', auth, async (req, res) => { await setSecret('meta_leads_token', ''); await setSecret('meta_page_token', ''); await set('meta_page_id', ''); res.json({ ok: true }); });
 }
-module.exports = { register, normalize, ingestLead, notifyLead, pollMeta, getMetaLeadToken, retryNotifications, convertLead, STATUSES };
+module.exports = { register, normalize, ingestLead, notifyLead, pollMeta, getMetaLeadToken, graphGet, retryNotifications, convertLead, STATUSES };

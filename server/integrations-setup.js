@@ -9,9 +9,10 @@
 const db = require('./database');
 const google = require('./google');
 const leads = require('./leads');
+const metaWebhook = require('./meta-webhook');
 const autoreply = require('./autoreply');
 const drive = require('./drive');
-const { getSetting } = require('./lib');
+const { getSetting, getSecret } = require('./lib');
 let started = false;
 
 /** État de santé affiché dans le CRM : chaque problème est une phrase claire et une action à faire. */
@@ -33,7 +34,13 @@ async function health() {
   if (pending) add('drive-review', 'avertissement', `${pending} élément(s) Drive à valider avant d’activer la synchronisation automatique.`);
   const metaToken = await leads.getMetaLeadToken(), metaPage = await getSetting('meta_page_id');
   const metaLastOk = await getSetting('meta_last_ok'), metaErr = await getSetting('meta_last_error');
-  if (metaToken && metaPage) {
+  const direct = await metaWebhook.status();
+  const configured = !!(metaPage && (metaWebhook.active() ? await getSecret('meta_leads_token') : metaToken));
+  if (metaWebhook.active()) {
+    if (!configured) add('meta-setup', 'avertissement', 'Réception directe Meta : Page ou jeton formulaires à configurer.');
+    else if (direct.lastError) add('meta-error', 'erreur', direct.lastError);
+    else if (!direct.lastOk) add('meta-wait', 'avertissement', 'Réception directe Meta en attente d’une première demande traitée.');
+  } else if (configured) {
     if (metaErr) add('meta-error', 'erreur', `Meta ne répond plus : ${metaErr}`);
     else if ((minutesAgo(metaLastOk) ?? 999) > 20) add('meta-stale', 'avertissement', 'Aucune vérification Meta réussie depuis plus de 20 minutes.');
   }
@@ -46,7 +53,7 @@ async function health() {
     problems, ok: !problems.some(p => p.level === 'erreur'),
     google: { connected: g.connected, drive: g.drive, gmail: g.gmail, calendar: g.calendar },
     drive: { lastSync: await getSetting('drive_last_sync'), autoEnabled: driveAuto, pending },
-    meta: { configured: !!(metaToken && metaPage), lastOk: metaLastOk, lastError: metaErr },
+    meta: { configured, lastOk: metaLastOk, lastError: metaErr, ...direct },
     notifications: { lastOk: await getSetting('notify_last_ok'), lastError: notifyErr, waiting },
     backups: { lastOk: await getSetting('backup_last_ok'), lastError: backupErr }
   };
@@ -78,7 +85,11 @@ function startJobs() {
   const messengerJob = async () => { try { await require('./messenger').alertStalledQuestions(); } catch (e) { console.error('[messenger] tâche en erreur :', e.message); } };
   every(messengerJob, 2 * 60 * 1000, 90 * 1000);
   // Meta : un passage 30 s après le démarrage rattrape les leads arrivés pendant une interruption.
-  every(metaJob, 3 * 60 * 1000, 30 * 1000);
+  if (metaWebhook.active()) {
+    every(() => metaWebhook.processQueue().catch(() => console.error('[meta-webhook] file indisponible')), 15 * 1000, 5000);
+  } else {
+    every(metaJob, 3 * 60 * 1000, 30 * 1000);
+  }
   every(emailJob, 10 * 60 * 1000, 60 * 1000);
 }
 module.exports = { register, startJobs, health };
