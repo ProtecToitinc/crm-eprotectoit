@@ -102,6 +102,13 @@ export const api = {
     delete: (id) => req('DELETE', `/documents/${id}`)
   },
 
+  quoteStripe: {
+    status: () => req('GET', '/quote-stripe/status'),
+    preview: id => req('GET', `/quotes/${id}/stripe-checkout`),
+    create: (id, body) => req('POST', `/quotes/${id}/stripe-checkout`, body),
+    product: (id, body) => req('POST', `/quotes/${id}/stripe-product`, body),
+    expire: id => req('POST', `/quotes/${id}/stripe-checkout/expire`)
+  },
   quotePayment: {
     preview: id => req('GET', `/quotes/${id}/prepared-payment`)
   },

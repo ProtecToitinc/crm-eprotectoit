@@ -1,0 +1,9 @@
+# Paiements des soumissions ProtecToît
+
+Le CRM garde le total signé (CAD, taxes incluses). Stripe Tax répartit la TPS et la TVQ à l'intérieur de ce total. La fiche produit « Soumission ProtecToît 123 » peut être créée sans prix fixe. Lors de la création du lien, le choix total, acompte appliqué au contrat ou solde déterminera le prix. Rien n'est envoyé automatiquement. Le bouton n'utilise jamais la carte du client.
+
+Avant activation sur Railway, ajouter deux secrets scellés : STRIPE_QUOTE_KEY (clé Stripe *restreinte* de production), et STRIPE_QUOTE_WEBHOOK_SECRET (secret de signature pour /api/webhooks/stripe-checkout). Utiliser le compte Stripe ProtecToît existant; ne pas copier les valeurs dans un chat ou un fichier. Autorisations minimales à vérifier : lecture du compte, lecture des inscriptions fiscales, création d'une destination fiscale, lecture/écriture produit et séances Checkout, aperçu de facturation. Aucun droit de remboursement, de virement ou de modification des inscriptions n'est nécessaire au CRM.
+
+Configurer l'envoi des événements checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, checkout.session.expired et charge.refunded. Utiliser /api/webhooks/stripe-checkout. Vérifier la présence des deux inscriptions et le retour d'un événement signé dans un environnement isolé avant d'activer. Le CRM marque les écarts et remboursements à vérifier; il ne réécrit pas les factures existantes.
+
+Une fois les secrets et le retour signés vérifiés, définir STRIPE_QUOTE_ACCOUNT (compte ProtecToît déjà associé), STRIPE_QUOTE_CHECKOUT=1 et vérifier NODE_ENV=production sur le bon service Railway. Ne pas effectuer de paiement fictif sur le compte réel. Pour désactiver la création sans perdre le retour des paiements ouverts, ne pas enlever les secrets si des liens restent ouverts; clôturer les liens en cours et rapprocher les événements d'abord.

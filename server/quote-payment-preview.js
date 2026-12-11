@@ -20,7 +20,7 @@ async function previewPayment({ db, readQuote }, id) {
   return {
     total: document.total, subtotal: document.subtotal, tps: document.tps, tvq: document.tvq,
     deposit, balanceAfterDeposit: deposit == null ? null : document.total - deposit,
-    fileName: document.fileName, checkPaidInvoice: Boolean(invoice), stripeReady: false,
+    fileName: document.fileName, productName: /^\d{1,16}$/.test(document.referenceNumber || '') ? 'Soumission ProtecToît ' + document.referenceNumber : null, checkPaidInvoice: Boolean(invoice), stripeReady: false,
   };
 }
 

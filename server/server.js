@@ -45,7 +45,7 @@ const limitMsg = { message: 'Trop de requêtes. Réessaie dans une minute.' };
 app.use(['/api/webhooks', '/api/signature', '/api/desabonnement', '/api/auth'], rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false, message: limitMsg }));
 app.use('/api', rateLimit({ windowMs: 60 * 1000, limit: 900, standardHeaders: 'draft-8', legacyHeaders: false, message: limitMsg }));
 // Corps brut conservé seulement pour le webhook Messenger (vérification de la signature Meta).
-app.use(express.json({ limit: '2mb', verify: (req, res, buf) => { if (req.originalUrl.startsWith('/api/webhooks/messenger')) req.rawBody = buf; } }));
+app.use(express.json({ limit: '2mb', verify: (req, res, buf) => { if (req.originalUrl.startsWith('/api/webhooks/messenger') || req.path === '/api/webhooks/stripe-checkout') req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: false }));
 app.use((req, res, next) => (backup.isRestoring() && req.path.startsWith('/api/')
   ? res.status(503).json({ message: 'Restauration en cours, réessaie dans quelques secondes.' }) : next()));
@@ -814,7 +814,10 @@ const integrations = require('./integrations-setup');
 integrations.register(app, { auth });
 require('./performance').register(app, { auth });
 require('./signature').register(app, { auth });
-require('./quote-payment-preview').register(app, { auth, db, readQuote: require('./drive').readPaymentQuote });
+const paymentQuoteReader = require('./drive').readPaymentQuote;
+require('./quote-payment-preview').register(app, { auth, db, readQuote: paymentQuoteReader });
+const quoteStripeCheckout = require('./quote-stripe-checkout');
+quoteStripeCheckout.register(app, { auth, db, readQuote: paymentQuoteReader });
 security.registerAudit(app);
 backup.register(app, { auth, uploadsDirs: [uploadsDir, legacyUploadsDir] });
 sales.register(app, { auth, upload, uploadsDir });
@@ -841,6 +844,7 @@ app.use((err, req, res, next) => {
 process.on('unhandledRejection', err => console.error('unhandledRejection', err?.code || '', err?.message || err));
 
 db.init().then(async () => {
+  if (quoteStripeCheckout.cfg(process.env)) await quoteStripeCheckout.init(db);
   await migrateSecrets();          // chiffre les jetons encore en clair
   await security.purgeExpired();
   app.listen(PORT, () => {

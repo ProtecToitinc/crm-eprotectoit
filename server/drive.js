@@ -733,7 +733,14 @@ async function readPaymentQuote(quote) {
     }
     return cellValue(cell);
   };
-  return { ...terms(sheet, readAmount), driveId: file.id, version: file.version, fileName: file.name };
+  return { ...terms(sheet, readAmount), driveId: file.id, version: file.version, fileName: file.name,
+    referenceNumber: clean(cellValue(sheet.getCell('J2'))).replace(/^#\s*/, ''),
+    jobAddress: {
+      line1: clean(lookup(sheet, 'Adresse', 'E8')),
+      city: clean(lookup(sheet, 'Ville', 'H8')),
+      postal_code: clean(lookup(sheet, 'Code postal', 'E10')),
+    },
+  };
 }
 function register(app, { auth }) {
   app.get('/api/drive/status', auth, async (req, res) => res.json(await status()));
