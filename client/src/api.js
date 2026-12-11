@@ -102,6 +102,10 @@ export const api = {
     delete: (id) => req('DELETE', `/documents/${id}`)
   },
 
+  quotePayment: {
+    preview: id => req('GET', `/quotes/${id}/prepared-payment`)
+  },
+
   quotes: {
     list: () => req('GET', '/quotes'),
     create: (data) => req('POST', '/quotes', data),

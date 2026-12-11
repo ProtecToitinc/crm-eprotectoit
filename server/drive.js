@@ -705,6 +705,36 @@ async function status() {
     autoEnabled: false, review, clients, busy: active, progress
   };
 }
+// In the payment flow, never use the quote-list fallback or the importer's estimated taxes.
+async function readPaymentQuote(quote) {
+  const { fail, terms } = require('./quote-payment-terms');
+  const found = await db.all(`SELECT drive_id FROM drive_items
+    WHERE quote_id=? AND client_id=? AND kind='file' AND status='ok'
+      AND drive_id<>? AND lower(name) NOT LIKE '%.pdf' ORDER BY synced_at DESC LIMIT 2`, [quote.id, quote.client_id, TEMPLATE]);
+  if (found.length !== 1) throw fail('Associe un seul classeur de soumission à ce dossier avant de préparer un lien.');
+  const client = await google.getAuthedClient();
+  if (!client) throw fail('Google Drive n’est pas connecté dans le CRM.', 503);
+  const drive = google.driveApi(client), fileId = found[0].drive_id;
+  const getFile = async () => (await drive.files.get({ fileId, fields:'id,name,mimeType,size,version,trashed', supportsAllDrives:true })).data;
+  const file = await getFile();
+  const validTypes = ['application/vnd.google-apps.spreadsheet','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'];
+  if (file.trashed || !validTypes.includes(file.mimeType) || !file.version || Number(file.size || 0) > 4_000_000) {
+    throw fail('Classeur de soumission non pris en charge. Utilise le gabarit Excel/Sheets lié au CRM.');
+  }
+  const data = await fetchExcel(drive, file);
+  if (data.length > 4_000_000) throw fail('Le classeur de soumission est trop volumineux.');
+  const wb = await loadWorkbook(data);
+  const sheet = wb.getWorksheet('Soumission');
+  if (!sheet || (await getFile()).version !== file.version) throw fail('Le classeur a changé durant la lecture ou ne contient pas la feuille Soumission.');
+  const readAmount = cell => {
+    const value = cell.value;
+    if (value && typeof value === 'object' && ('formula' in value || 'sharedFormula' in value)) {
+      return typeof value.result === 'number' ? value.result : Symbol('non-calculé');
+    }
+    return cellValue(cell);
+  };
+  return { ...terms(sheet, readAmount), driveId: file.id, version: file.version, fileName: file.name };
+}
 function register(app, { auth }) {
   app.get('/api/drive/status', auth, async (req, res) => res.json(await status()));
   app.post('/api/drive/sync', auth, async (req, res) => res.json(await startSync({ dry: req.body?.dry !== false, full: !!req.body?.full, limit: Math.max(0, Math.min(1000, Number(req.body?.limit) || 0)) })));
@@ -724,4 +754,4 @@ function register(app, { auth }) {
     res.json({ ok: true, enabled: enable });
   });
 }
-module.exports = { register, sync, startSync, currentRun, status, parseContract, match, money, mergeSnapshot, hasNumero, findSuperseded, resolveItem };
+module.exports = { register, sync, startSync, currentRun, status, parseContract, match, money, mergeSnapshot, hasNumero, findSuperseded, resolveItem, readPaymentQuote };
